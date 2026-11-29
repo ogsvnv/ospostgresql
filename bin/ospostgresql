@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+app=$(dirname "$(dirname "$(realpath "$0")")")
+fail() { echo "$*" >&2; exit 1; }
+case ${1:-} in
+ version) cat "$app/VERSION"; exit;;
+ help|--help) echo 'status | start | stop | restart | logs | health | diagnostics | db list/create/info | user list | backup create/list/restore | config validate/show | version'; exit;;
+esac
+conf=$(cat "$app/config-location")
+# Configuration is created by the root-only installer.
+# shellcheck disable=SC1090
+source "$conf/.env"
+compose() { docker compose --project-directory "$app" --env-file "$conf/.env" -f "$app/compose.yaml" "$@"; }
+sql() { compose exec -T postgres psql -X --no-psqlrc -v ON_ERROR_STOP=1 -U postgres "$@"; }
+guard() {
+ local identity
+ identity=$(findmnt -T "$DATA_DIR" -no TARGET,UUID,SOURCE)
+ [[ $identity == "$(cat "$conf/filesystem")" ]] || fail 'Data filesystem changed'
+ cmp -s "$conf/identity" "$DATA_DIR/.ospostgresql" || fail 'Storage identity mismatch'
+ [[ $(cat "$DATA_DIR/postgres/18/docker/PG_VERSION") == 18 ]] || fail 'Expected PostgreSQL 18 cluster missing'
+ [[ -s $DATA_DIR/postgres/18/docker/global/pg_control ]] || fail 'Cluster control file missing'
+}
+identifier() { [[ ${1:-} =~ ^[a-z][a-z0-9_]{0,47}$ && $1 != pg_* && $1 != postgres && $1 != template[01] ]] || fail 'Use a non-reserved lowercase identifier (up to 48 characters)'; }
+if (($# == 0)); then
+ if command -v whiptail >/dev/null; then
+   choice=$(whiptail --menu OSPostgreSQL 18 62 9 1 Status 2 Databases 3 Users 4 Backups 5 Health 6 Diagnostics 7 Start 8 Stop 0 Exit 3>&1 1>&2 2>&3) || exit 0
+ else
+   echo '1 Status | 2 Databases | 3 Users | 4 Backups | 5 Health | 6 Diagnostics | 7 Start | 8 Stop | 0 Exit'
+   read -r choice
+ fi
+ case $choice in 1) set -- status;; 2) set -- db list;; 3) set -- user list;; 4) set -- backup list;; 5) set -- health;; 6) set -- diagnostics;; 7) set -- start;; 8) set -- stop;; 0) exit;; *) fail 'Unknown choice';; esac
+fi
+case "$1 ${2:-}" in
+ 'start '|'restart ') guard; if [[ $1 == restart ]]; then compose stop; fi; compose up -d --wait --wait-timeout 360;;
+ 'stop ') compose stop;;
+ 'status ') compose ps -a;;
+ 'logs '*) compose logs --tail 100 "${@:2}";;
+ 'health ') guard; sql -Atc 'select version()'; compose ps;;
+ 'diagnostics ') guard; df -h "$DATA_DIR"; compose ps; sql -c 'select datname,count(*) from pg_stat_activity group by datname';;
+ 'config validate') compose config -q;;
+ 'config show') cat "$conf/.env";;
+ 'db list') sql -l;;
+ 'user list') sql -c '\du';;
+ 'db info') identifier "${3:-}"; sql -d "$3" -c 'select current_database(),pg_size_pretty(pg_database_size(current_database()))';;
+ 'db create')
+   name=${3:-}; identifier "$name"; limit=${4:-10}
+   [[ $limit =~ ^[1-9][0-9]{0,3}$ ]] || fail 'Connection limit must be 1..9999'
+   exec 8>"$conf/provision.lock"; flock 8
+   cred="$conf/secrets/app-$name"
+   [[ ! -e $cred ]] || fail 'Credential already exists'
+   [[ $(sql -Atc "select exists(select from pg_roles where rolname='$name') or exists(select from pg_database where datname='$name')") == f ]] || fail 'Database or role already exists'
+   openssl rand -hex 32 > "$cred"
+   sql <<SQL
+CREATE ROLE "$name" NOLOGIN CONNECTION LIMIT $limit;
+CREATE DATABASE "$name" OWNER "$name" TEMPLATE template0;
+REVOKE ALL ON DATABASE "$name" FROM PUBLIC;
+ALTER ROLE "$name" LOGIN PASSWORD '$(cat "$cred")';
+SQL
+   echo "Credentials: $cred";;
+ 'backup list') find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -printf '%f\n';;
+ 'backup create')
+   guard; identifier "${3:-}"; dest=$(mktemp "$BACKUP_DIR/$3-XXXXXXXX")
+   trap 'rm -f "$dest"' EXIT
+   compose exec -T postgres pg_dump -Fc -U postgres -d "$3" > "$dest"
+   compose exec -T postgres pg_restore -l < "$dest" >/dev/null
+   mv "$dest" "$dest.dump"; echo "$dest.dump";;
+ 'backup restore')
+   guard; identifier "${3:-}"; [[ -f ${4:-} ]] || fail 'Specify the dump file'
+   # psql identifiers above are restricted; restore as the application role.
+   [[ $(sql -Atc "select pg_get_userbyid(datdba) from pg_database where datname='$3'") == "$3" ]] || fail 'Create a fresh target with db create'
+   compose exec -T postgres pg_restore --single-transaction --exit-on-error --no-owner --no-acl --role="$3" -U postgres -d "$3" < "$4";;
+ *) fail 'Unknown command. Run ospostgresql help';;
+esac
