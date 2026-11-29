@@ -26,3 +26,7 @@ test ! -e /var/lib/ospostgresql/postgres
 mv /var/lib/ospostgresql/offline /var/lib/ospostgresql/postgres
 "$cli" start
 "$cli" health
+bash uninstall.sh --keep-data
+test -s /var/lib/ospostgresql/postgres/18/docker/global/pg_control
+test -s "$archive"
+test -s /etc/ospostgresql/secrets/postgres

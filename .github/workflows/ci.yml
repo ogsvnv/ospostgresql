@@ -11,7 +11,7 @@ jobs:
           for file in bin/ospostgresql *.sh tests/*.sh; do bash -n "$file"; done
           shellcheck -e SC1091 bin/ospostgresql *.sh tests/*.sh
           docker compose --env-file .env.example --profile '*' config -q
-          bash install.sh --dry-run
+          bash tests/unit.sh
   integration:
     needs: validation
     runs-on: ubuntu-latest
