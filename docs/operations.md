@@ -29,3 +29,7 @@ Set COMPOSE_PROFILES to admin, backup, both comma-separated, or core in the inst
 For a startup failure examine journalctl -u ospostgresql -b, the output of status, df -h, and the mount identity. A full disk, port collision or an upstream image pull failure requires a different remedy from missing storage. Keep data and configuration when removing the service: disable and stop the unit first, run docker compose down with the installed compose file and env file, then remove the installed unit and CLI symlink. Keep snapshots before changing image tags. Major PostgreSQL upgrades require a tested migration to a new cluster.
 
 From the source checkout run `sudo bash uninstall.sh --keep-data` to remove the unit, project containers and installed CLI. The data, configuration and backups remain at their configured locations.
+
+## Additional logins
+
+Run `sudo ospostgresql user create analyst inventory` to grant read access to existing tables in the public schema and future tables created there by the inventory owner. Run `sudo ospostgresql user password analyst` to rotate the password, then update the consuming application's secret. The CLI prints the protected credential path. To delete a managed database, provide its name twice: `sudo ospostgresql db delete inventory_test --confirm=inventory_test`. First disconnect clients and verify a backup. This operation retains the login role for explicit administrator review.

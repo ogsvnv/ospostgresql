@@ -5,7 +5,7 @@ app=$(dirname "$(dirname "$(realpath "$0")")")
 fail() { echo "$*" >&2; exit 1; }
 case ${1:-} in
  version) cat "$app/VERSION"; exit;;
- help|--help) echo 'status | start | stop | restart | logs | health | diagnostics | db list/create/info | user list | backup create/list/restore | config validate/show | version'; exit;;
+ help|--help) echo 'status | start | stop | restart | logs | health | diagnostics | db list/create/info/delete | user list/create/password | backup create/list/restore | config validate/show | version'; exit;;
 esac
 conf=$(cat "$app/config-location")
 # Configuration is created by the root-only installer.
@@ -40,6 +40,44 @@ case "$1 ${2:-}" in
  'diagnostics ') guard; df -h "$DATA_DIR"; compose ps; sql -c 'select datname,count(*) from pg_stat_activity group by datname';;
  'config validate') compose config -q;;
  'config show') cat "$conf/.env";;
+ 'user create')
+   name=${3:-}; database=${4:-}; identifier "$name"; identifier "$database"
+   exec 8>"$conf/provision.lock"; flock 8
+   [[ -f $conf/secrets/app-$database ]] || fail 'Select a managed database'
+   cred="$conf/secrets/app-$name"
+   [[ ! -e $cred ]] || fail 'Credential already exists'
+   [[ $(sql -Atc "select exists(select from pg_roles where rolname='$name')") == f ]] || fail 'Role already exists'
+   openssl rand -hex 32 > "$cred"
+   sql -d "$database" <<SQL
+BEGIN;
+CREATE ROLE "$name" LOGIN PASSWORD '$(cat "$cred")' CONNECTION LIMIT 5;
+GRANT CONNECT ON DATABASE "$database" TO "$name";
+GRANT USAGE ON SCHEMA public TO "$name";
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO "$name";
+ALTER DEFAULT PRIVILEGES FOR ROLE "$database" IN SCHEMA public GRANT SELECT ON TABLES TO "$name";
+COMMIT;
+SQL
+   echo "Read-only credentials: $cred";;
+ 'user password')
+   name=${3:-}; identifier "$name"
+   exec 8>"$conf/provision.lock"; flock 8
+   cred="$conf/secrets/app-$name"
+   [[ -f $cred ]] || fail 'Select a managed role'
+   # Retain the pending secret across an interrupted rotation.
+   [[ -s $cred.pending ]] || openssl rand -hex 32 > "$cred.pending"
+   sql <<SQL
+ALTER ROLE "$name" PASSWORD '$(cat "$cred.pending")';
+SQL
+   mv "$cred.pending" "$cred"
+   echo "Updated credential: $cred";;
+ 'db delete')
+   name=${3:-}; identifier "$name"
+   [[ ${4:-} == "--confirm=$name" ]] || fail "Repeat with --confirm=$name"
+   exec 8>"$conf/provision.lock"; flock 8
+   [[ -f $conf/secrets/app-$name ]] || fail 'Select a managed database'
+   [[ $(sql -Atc "select pg_get_userbyid(datdba) from pg_database where datname='$name'") == "$name" ]] || fail 'Owner mismatch'
+   sql -c "DROP DATABASE \"$name\""
+   echo 'Database removed. Role and credentials retained.';;
  'db list') sql -l;;
  'user list') sql -c '\du';;
  'db info') identifier "${3:-}"; sql -d "$3" -c 'select current_database(),pg_size_pretty(pg_database_size(current_database()))';;

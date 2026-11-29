@@ -15,6 +15,15 @@ password=$(cat /etc/ospostgresql/secrets/app-sample)
 client() { "${compose[@]}" exec -T -e PGPASSWORD="$password" postgres psql -h postgres -U sample -v ON_ERROR_STOP=1 "$@"; }
 client -d sample -c 'create table check_data(value int); insert into check_data values(42)'
 if client -d recovered -c 'select 1'; then exit 1; fi
+ "$cli" user create observer sample
+readonly_password=$(cat /etc/ospostgresql/secrets/app-observer)
+reader() { "${compose[@]}" exec -T -e PGPASSWORD="$readonly_password" postgres psql -h postgres -U observer -d sample -Atc "$1"; }
+[[ $(reader 'select value from check_data') == 42 ]]
+if reader 'insert into check_data values (100)'; then exit 1; fi
+"$cli" user password observer
+if reader 'select 1'; then exit 1; fi
+readonly_password=$(cat /etc/ospostgresql/secrets/app-observer)
+[[ $(reader 'select value from check_data') == 42 ]]
 archive=$("$cli" backup create sample)
 "$cli" backup restore recovered "$archive"
 "$cli" restart
