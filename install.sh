@@ -75,6 +75,7 @@ if [[ $components == *backup* ]]; then [[ -z $(ss -H -ltn "sport = :${BACKUP_POR
 install -d -m 0755 "$app"
 install -d -m 0700 "$conf" "$conf/secrets" "$data" "$data/postgres" "$data/pgadmin" "$data/databasus" "$backup"
 chown 5050:5050 "$data/pgadmin"
+chown 999:999 "$data/postgres"
 cp -r "$src/bin" "$src/compose.yaml" "$src/VERSION" "$app/"
 printf '%s\n' "$conf" > "$app/config-location"
 install -m 0644 "$src/config/profiles/$profile.conf" "$conf/postgresql.conf"
