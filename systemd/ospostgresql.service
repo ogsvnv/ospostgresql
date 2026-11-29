@@ -1,0 +1,15 @@
+[Unit]
+Description=OSPostgreSQL management stack
+Requires=docker.service
+After=docker.service local-fs.target
+PartOf=docker.service
+RequiresMountsFor=@DATA_DIR@
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ospostgresql start
+ExecStop=/usr/local/bin/ospostgresql stop
+TimeoutStartSec=600
+TimeoutStopSec=180
+[Install]
+WantedBy=multi-user.target

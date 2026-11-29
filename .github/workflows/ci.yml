@@ -1,0 +1,30 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for file in bin/ospostgresql *.sh tests/*.sh; do bash -n "$file"; done
+          shellcheck -e SC1091 bin/ospostgresql *.sh tests/*.sh
+          docker compose --env-file .env.example --profile '*' config -q
+          bash tests/unit.sh
+  integration:
+    needs: validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo bash tests/integration.sh
+      - name: Inspect failed services
+        if: failure()
+        run: |
+          sudo journalctl -u ospostgresql --no-pager -n 40
+          docker ps -a --filter label=com.docker.compose.project=ospostgresql
+          docker logs --tail 60 ospostgresql-postgres-1 || true
+          for c in ospostgresql-pgadmin-1 ospostgresql-databasus-1; do
+            docker inspect --format '{{json .State.Health}}' "$c" || true
+          done

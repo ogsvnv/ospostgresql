@@ -1,0 +1,16 @@
+# Run 'sudo ospostgresql db create inventory' first. Copy that password to
+# ./inventory.password (mode 600), then run 'docker compose run --rm client'.
+services:
+  client:
+    image: postgres:18.7-bookworm
+    entrypoint: [sh, -ec]
+    command: ['export PGPASSWORD="$$(cat /run/secrets/inventory)"; exec psql -h postgres -U inventory -d inventory -c "select current_user, current_database()"']
+    networks: [database]
+    secrets: [inventory]
+networks:
+  database:
+    external: true
+    name: ospostgresql-apps
+secrets:
+  inventory:
+    file: ./inventory.password

@@ -1,0 +1,66 @@
+name: ospostgresql
+x-service: &service
+  restart: "no"
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+services:
+  postgres:
+    <<: *service
+    image: postgres:18.7-bookworm
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    secrets: [postgres]
+    command: [postgres, -c, config_file=/etc/postgresql/stack.conf]
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:?}/postgres
+        target: /var/lib/postgresql
+        bind: {create_host_path: false}
+      - ${CONF_DIR:?}/postgresql.conf:/etc/postgresql/stack.conf:ro
+    networks: [management, apps]
+    mem_limit: ${PG_MEMORY:-1g}
+    stop_grace_period: 90s
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  pgadmin:
+    <<: *service
+    image: dpage/pgadmin4:9.19
+    profiles: [admin]
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${ADMIN_EMAIL:?}
+      PGADMIN_DEFAULT_PASSWORD_FILE: /run/secrets/pgadmin
+    secrets: [pgadmin]
+    volumes: ["${DATA_DIR}/pgadmin:/var/lib/pgadmin", "${CONF_DIR}/servers.json:/pgadmin4/servers.json:ro"]
+    ports: ["127.0.0.1:${ADMIN_PORT:-5050}:80"]
+    networks: [management]
+    healthcheck:
+      test: [CMD, /venv/bin/python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1/misc/ping', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      retries: 20
+  databasus:
+    <<: *service
+    image: ghcr.io/databasus/databasus:v3.73.1
+    profiles: [backup]
+    volumes: ["${DATA_DIR}/databasus:/databasus-data"]
+    ports: ["127.0.0.1:${BACKUP_PORT:-4005}:4005"]
+    networks: [management]
+    healthcheck:
+      test: [CMD, databasus, healthcheck]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+networks:
+  management: {}
+  apps:
+    name: ospostgresql-apps
+secrets:
+  postgres:
+    file: ${CONF_DIR}/secrets/postgres
+  pgadmin:
+    file: ${CONF_DIR}/secrets/pgadmin
