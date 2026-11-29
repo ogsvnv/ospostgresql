@@ -19,3 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo bash tests/integration.sh
+      - name: Inspect failed services
+        if: failure()
+        run: |
+          sudo journalctl -u ospostgresql --no-pager -n 40
+          docker ps -a --filter label=com.docker.compose.project=ospostgresql
+          docker logs --tail 60 ospostgresql-postgres-1 || true
+          for c in ospostgresql-pgadmin-1 ospostgresql-databasus-1; do
+            docker inspect --format '{{json .State.Health}}' "$c" || true
+          done
