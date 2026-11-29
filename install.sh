@@ -32,7 +32,8 @@ for path in "$app" "$conf" "$data" "$backup"; do
 done
 [[ $email =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || fail 'Invalid admin email'
 for port in "${ADMIN_PORT:-5050}" "${BACKUP_PORT:-4005}"; do
- [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || fail 'Invalid port'
+ [[ $port =~ ^[1-9][0-9]{0,4}$ ]] || fail 'Invalid port'
+ (( port <= 65535 )) || fail 'Invalid port'
 done
 echo "Application $app | Config $conf | Storage $data | Dumps $backup | Profile $profile | Profiles $components"
 parent=$data; while [[ ! -d $parent ]]; do parent=$(dirname "$parent"); done
@@ -45,14 +46,28 @@ ss -ltn
 [[ $mode != --check ]] || exit 0
 (( EUID == 0 )) || fail 'Run as root'
 exec 9>/run/lock/ospostgresql.install; flock 9
+configure_service() {
+ local link=/usr/local/bin/ospostgresql unit=/etc/systemd/system/ospostgresql.service
+ if [[ -L $link ]]; then [[ $(readlink "$link") == "$app/bin/ospostgresql" ]] || fail 'CLI path conflict'
+ else ln -s "$app/bin/ospostgresql" "$link"; fi
+ sed "s|@DATA_DIR@|$data|g" "$src/systemd/ospostgresql.service" > "$unit"
+ systemctl daemon-reload
+ systemctl enable --now ospostgresql
+}
 if [[ -e $conf/.env ]]; then
  [[ -x $app/bin/ospostgresql && $(cat "$app/config-location") == "$conf" ]] || fail 'Incomplete installation; inspect existing directories'
- "$app/bin/ospostgresql" start
- systemctl enable --now ospostgresql
- exit 0
-fi
+ # shellcheck disable=SC1090
+ source "$conf/.env"
+ data=$DATA_DIR
+ [[ ! -e $conf/initializing ]] || fail 'Interrupted cluster initialization: inspect before proceeding'
+ if [[ ! -e $conf/first-start ]]; then
+   "$app/bin/ospostgresql" start
+   configure_service
+   exit 0
+ fi
+else
 for path in "$app" "$conf" "$data"; do
- [[ ! -e $path || (-d $path && -z $(ls -A "$path" | head -c 1)) ]] || fail "Fresh install requires an empty directory: $path"
+ [[ ! -e $path || (-d $path && -z $(find "$path" -mindepth 1 -maxdepth 1 -printf x -quit)) ]] || fail "Fresh install requires an empty directory: $path"
 done
 [[ ! -e /etc/systemd/system/ospostgresql.service && ! -e /usr/local/bin/ospostgresql ]] || fail 'OSPostgreSQL already installed'
 if [[ $components == *admin* ]]; then [[ -z $(ss -H -ltn "sport = :${ADMIN_PORT:-5050}") ]] || fail 'pgAdmin port occupied'; fi
@@ -78,16 +93,23 @@ BACKUP_PORT=${BACKUP_PORT:-4005}
 COMPOSE_PROFILES=$components
 PG_MEMORY=$mem
 ENV
+touch "$conf/first-start"
+fi
+cmp -s "$conf/identity" "$data/.ospostgresql" || fail 'Incorrect data volume'
+[[ $(findmnt -T "$data" -no TARGET,UUID,SOURCE) == "$(cat "$conf/filesystem")" ]] || fail 'Data filesystem changed'
 compose=(docker compose --project-directory "$app" --env-file "$conf/.env" -f "$app/compose.yaml")
 "${compose[@]}" config -q
 "${compose[@]}" pull
+# Consume the single first-boot authorization before Docker can initialize.
+if [[ -f $conf/first-start ]]; then
+ [[ -z $(find "$data/postgres" -mindepth 1 -maxdepth 1 -printf x -quit) ]] || fail 'Unexpected cluster before first start'
+ mv "$conf/first-start" "$conf/initializing"
+fi
 "${compose[@]}" up -d --wait --wait-timeout 300 postgres
 "${compose[@]}" exec -T postgres psql -X -U postgres -v ON_ERROR_STOP=1 <<'SQL'
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
 REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;
 SQL
-ln -s "$app/bin/ospostgresql" /usr/local/bin/ospostgresql
-sed "s|@DATA_DIR@|$data|g" "$src/systemd/ospostgresql.service" > /etc/systemd/system/ospostgresql.service
-systemctl daemon-reload
-systemctl enable --now ospostgresql
+rm "$conf/initializing"
+configure_service
 echo "Ready. Admin interfaces: localhost:${ADMIN_PORT:-5050} and localhost:${BACKUP_PORT:-4005} (when enabled). Credentials: $conf/secrets"

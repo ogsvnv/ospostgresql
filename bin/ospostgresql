@@ -53,8 +53,9 @@ case "$1 ${2:-}" in
    openssl rand -hex 32 > "$cred"
    sql <<SQL
 CREATE ROLE "$name" NOLOGIN CONNECTION LIMIT $limit;
-CREATE DATABASE "$name" OWNER "$name" TEMPLATE template0;
+CREATE DATABASE "$name" OWNER "$name" TEMPLATE template0 ALLOW_CONNECTIONS false;
 REVOKE ALL ON DATABASE "$name" FROM PUBLIC;
+ALTER DATABASE "$name" ALLOW_CONNECTIONS true;
 ALTER ROLE "$name" LOGIN PASSWORD '$(cat "$cred")';
 SQL
    echo "Credentials: $cred";;

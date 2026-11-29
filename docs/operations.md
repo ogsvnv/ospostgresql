@@ -6,7 +6,7 @@ Run the CLI as root. Use `ospostgresql` for the menu and `ospostgresql help` for
 
 Use systemctl start/stop/restart ospostgresql. Use the CLI for status, logs and diagnostics. Restarting Docker or a host should go through the unit. A missing marker, changed mount identity or missing PostgreSQL control file prevents startup. After a disk migration, stop the unit, copy all state preserving numeric owners and permissions, verify backups and file contents, then record the verified new mount using the same findmnt command used by install.sh. Keep the old disk until the restore drill passes. Direct docker start or compose up bypasses the guard.
 
-If the first pull fails before PostgreSQL initializes, inspect the error, correct connectivity and retry on a fresh set of empty directories after moving the partial configuration and state aside. If PG_VERSION exists, preserve that cluster and its secrets. Never initialize over an existing cluster.
+If the first pull fails, correct registry connectivity and rerun the installer with the same paths. The installer consumes a one-time initialization marker immediately before starting PostgreSQL. If interrupted during init, it stops for manual inspection. Preserve partial state and secrets before recovery.
 
 ## Backups and recovery
 
